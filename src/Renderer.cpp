@@ -122,36 +122,24 @@ void Renderer::createFence()
 
 void Renderer::createVertexBuffer()
 {
-	Vertex triangleVertices[] =
-	{
-		{  0.0f,  0.5f },
-		{  0.5f, -0.5f },
-		{ -0.5f, -0.5f }
-	};
-
 	D3D12_HEAP_PROPERTIES heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-	D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(triangleVertices));
+	D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(verticesCount * sizeof(Vertex));
 
 	HRESULT hr = device->CreateCommittedResource(&heapProps,
-												D3D12_HEAP_FLAG_NONE,
-												&bufferDesc,
-												D3D12_RESOURCE_STATE_GENERIC_READ,
-												nullptr,
-												IID_PPV_ARGS(&vertexBuffer));
+		D3D12_HEAP_FLAG_NONE,
+		&bufferDesc,
+		D3D12_RESOURCE_STATE_GENERIC_READ,
+		nullptr,
+		IID_PPV_ARGS(&vertexBuffer));
 	assert(SUCCEEDED(hr));
 
-	void* mappedData = nullptr;
-	hr = vertexBuffer->Map(0,nullptr, &mappedData);
+	hr = vertexBuffer->Map(0, nullptr, reinterpret_cast<void**>(&vertices));
 	assert(SUCCEEDED(hr));
-
-	memcpy(mappedData, triangleVertices, sizeof(triangleVertices));
-
-	vertexBuffer->Unmap(0, nullptr);
 
 	vertexBufferView = D3D12_VERTEX_BUFFER_VIEW();
 	vertexBufferView.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
 	vertexBufferView.StrideInBytes = sizeof(Vertex);
-	vertexBufferView.SizeInBytes = sizeof(triangleVertices);
+	vertexBufferView.SizeInBytes = verticesCount * sizeof(Vertex);
 }
 
 void Renderer::createRootSignature()

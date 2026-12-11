@@ -42,6 +42,7 @@ private:
     static const UINT width = 800;
     static const UINT height = 600;
     static const UINT swapChainBuffersCount = 2;
+    static const UINT verticesCount = 3;
 
     ComPtr<IDXGIFactory4> factory = nullptr;
     ComPtr<IDXGIAdapter1> adapter = nullptr;
@@ -71,6 +72,7 @@ private:
 
     ComPtr<ID3D12Resource> vertexBuffer;
     D3D12_VERTEX_BUFFER_VIEW vertexBufferView = {};
+    Vertex* vertices = nullptr;
 
     ComPtr<ID3D12RootSignature> rootSignature;
 
