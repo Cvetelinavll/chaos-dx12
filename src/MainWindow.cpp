@@ -17,6 +17,7 @@ MainWindow::MainWindow(MyApp* app,  int viewportWidth, int viewportHeight, QWidg
 
     viewport = new ViewportWidget(centralWidget);
     viewport->setFixedSize(viewportWidth, viewportHeight);
+    connect(viewport, &ViewportWidget::cameraPan, app, &MyApp::onCameraPan);
 
     statusBar = new QWidget(centralWidget);
     QHBoxLayout* statusLayout = new QHBoxLayout(statusBar);

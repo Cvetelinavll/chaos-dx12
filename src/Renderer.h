@@ -8,11 +8,17 @@
 
 using Microsoft::WRL::ComPtr;
 
+struct FrameData
+{
+    float offsetX = 0.f; 
+    float offsetY = 0.f;
+};
+
 class Renderer 
 {
 public:
     void prepareForRendering(HWND hwnd);
-    void renderFrameWithSwapChain();
+    void renderFrameWithSwapChain(const FrameData& frameData);
     void stopRendering();
 
     UINT getWidth() const;
@@ -70,9 +76,9 @@ private:
         float y;
     };
 
+    ComPtr<ID3D12Resource> uploadVertexBuffer;
     ComPtr<ID3D12Resource> vertexBuffer;
     D3D12_VERTEX_BUFFER_VIEW vertexBufferView = {};
-    Vertex* vertices = nullptr;
 
     ComPtr<ID3D12RootSignature> rootSignature;
 

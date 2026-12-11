@@ -41,9 +41,15 @@ void MyApp::onIdleTick()
 	renderFrame();
 }
 
+void MyApp::onCameraPan(int deltaX, int deltaY)
+{
+	frameData.offsetX += 2.f * deltaX / renderer.getWidth();
+	frameData.offsetY -= 2.f * deltaY / renderer.getHeight();
+}
+
 void MyApp::renderFrame()
 {
-	renderer.renderFrameWithSwapChain();
+	renderer.renderFrameWithSwapChain(frameData);
 }
 
 void MyApp::updateRenderStats()

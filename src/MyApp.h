@@ -12,6 +12,7 @@ public:
 	bool init();
 public slots:
 	void onIdleTick();
+	void onCameraPan(int deltaX, int deltaY);
 	void onQuit();
 private:
 	bool initWindow();
@@ -20,6 +21,7 @@ private:
 
 private:
 	Renderer renderer;
+	FrameData frameData;
 	MainWindow* mainWnd;
 	QTimer* idleTimer;
 	QTimer* fpsTimer;

@@ -122,45 +122,89 @@ void Renderer::createFence()
 
 void Renderer::createVertexBuffer()
 {
-	D3D12_HEAP_PROPERTIES heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-	D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(verticesCount * sizeof(Vertex));
+	Vertex triangleVertices[verticesCount] =
+	{
+		{  0.0f,  0.5f },
+		{  0.5f, -0.5f },
+		{ -0.5f, -0.5f }
+	};
+	const UINT vertexBufferSize = static_cast<UINT>(sizeof(triangleVertices));
 
-	HRESULT hr = device->CreateCommittedResource(&heapProps,
+	D3D12_HEAP_PROPERTIES uploadHeapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
+	D3D12_HEAP_PROPERTIES defaultHeapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+	D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(vertexBufferSize);
+
+	HRESULT hr = device->CreateCommittedResource(&uploadHeapProps,
 		D3D12_HEAP_FLAG_NONE,
 		&bufferDesc,
 		D3D12_RESOURCE_STATE_GENERIC_READ,
 		nullptr,
+		IID_PPV_ARGS(&uploadVertexBuffer));
+	assert(SUCCEEDED(hr));
+
+	hr = device->CreateCommittedResource(&defaultHeapProps,
+		D3D12_HEAP_FLAG_NONE,
+		&bufferDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST,
+		nullptr,
 		IID_PPV_ARGS(&vertexBuffer));
 	assert(SUCCEEDED(hr));
 
-	hr = vertexBuffer->Map(0, nullptr, reinterpret_cast<void**>(&vertices));
+	void* pVertexData = nullptr;
+	hr = uploadVertexBuffer->Map(0, nullptr, &pVertexData);
 	assert(SUCCEEDED(hr));
+	memcpy(pVertexData, triangleVertices, vertexBufferSize);
+	uploadVertexBuffer->Unmap(0, nullptr);
 
 	vertexBufferView = D3D12_VERTEX_BUFFER_VIEW();
 	vertexBufferView.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
 	vertexBufferView.StrideInBytes = sizeof(Vertex);
-	vertexBufferView.SizeInBytes = verticesCount * sizeof(Vertex);
+	vertexBufferView.SizeInBytes = vertexBufferSize;
+
+	hr = commandAllocator->Reset();
+	assert(SUCCEEDED(hr));
+
+	hr = commandList->Reset(commandAllocator.Get(), nullptr);
+	assert(SUCCEEDED(hr));
+
+	commandList->CopyBufferRegion(vertexBuffer.Get(), 0, uploadVertexBuffer.Get(), 0, vertexBufferSize);
+
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Transition.pResource = vertexBuffer.Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+	commandList->ResourceBarrier(1, &barrier);
+
+	hr = commandList->Close();
+	assert(SUCCEEDED(hr));
+
+	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
+	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
+
+	waitForGPU();
 }
 
 void Renderer::createRootSignature()
 {
-	D3D12_ROOT_SIGNATURE_DESC rootSignatureDesc = {};
-	rootSignatureDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+	CD3DX12_ROOT_PARAMETER1 rootParam;
+	rootParam.InitAsConstants(3, 0, 0, D3D12_SHADER_VISIBILITY_ALL);
+
+	CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rootSignatureDesc;
+	rootSignatureDesc.Init_1_1(1, &rootParam, 0, nullptr,
+		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
 	ComPtr<ID3DBlob> signature;
 	ComPtr<ID3DBlob> error;
-	HRESULT hr = D3D12SerializeRootSignature(&rootSignatureDesc,
-											 D3D_ROOT_SIGNATURE_VERSION_1,
-											 &signature,
-											 &error
-	);
+	HRESULT hr = D3DX12SerializeVersionedRootSignature(&rootSignatureDesc,
+		D3D_ROOT_SIGNATURE_VERSION_1_1,
+		&signature,
+		&error);
 	assert(SUCCEEDED(hr));
 
 	hr = device->CreateRootSignature(0,
-									signature->GetBufferPointer(),
-									signature->GetBufferSize(),
-									IID_PPV_ARGS(&rootSignature)
-	);
+		signature->GetBufferPointer(),
+		signature->GetBufferSize(),
+		IID_PPV_ARGS(&rootSignature));
 	assert(SUCCEEDED(hr));
 }
 
@@ -209,24 +253,7 @@ void Renderer::createViewport()
 
 void Renderer::frameBegin()
 {
-	float angle = static_cast<float>(frameIndex) * 0.01f;
-	float cosA = cosf(angle);
-	float sinA = sinf(angle);
-
-	Vertex triangleVertices[] =
-	{
-		{  0.0f * cosA - 0.5f * sinA,   0.0f * sinA + 0.5f * cosA },
-		{  0.5f * cosA - -0.5f * sinA,  0.5f * sinA + -0.5f * cosA },
-		{ -0.5f * cosA - -0.5f * sinA, -0.5f * sinA + -0.5f * cosA }
-	};
-
-	void* pVertexData = nullptr;
-	HRESULT hr = vertexBuffer->Map(0, nullptr, &pVertexData);
-	assert(SUCCEEDED(hr));
-	memcpy(pVertexData, triangleVertices, sizeof(triangleVertices));
-	vertexBuffer->Unmap(0, nullptr);
-
-	hr = commandAllocator->Reset();
+	HRESULT hr = commandAllocator->Reset();
 	assert(SUCCEEDED(hr));
 
 	hr = commandList->Reset(commandAllocator.Get(), nullptr);
@@ -242,23 +269,24 @@ void Renderer::frameBegin()
 	commandList->ClearRenderTargetView(rtvHandles[backBufferIdx], greenColor, 0, nullptr);
 }
 
-void Renderer::renderFrameWithSwapChain()
+void Renderer::renderFrameWithSwapChain(const FrameData& frameData)
 {
 	frameBegin();
-
-	commandAllocator->Reset();
-	commandList->Reset(commandAllocator.Get(), nullptr);
 
 	commandList->SetPipelineState(pipelineState.Get());
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
 
 	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	commandList->IASetVertexBuffers(0,1,&vertexBufferView);
+	commandList->IASetVertexBuffers(0, 1, &vertexBufferView);
 
-	commandList->RSSetViewports(1,&viewport);
-	commandList->RSSetScissorRects(1,&scissorRect);
+	commandList->RSSetViewports(1, &viewport);
+	commandList->RSSetScissorRects(1, &scissorRect);
 
-	commandList->DrawInstanced(3, 1, 0, 0);
+	commandList->SetGraphicsRoot32BitConstant(0, static_cast<UINT>(frameIndex), 0);
+	commandList->SetGraphicsRoot32BitConstant(0, *reinterpret_cast<const UINT*>(&frameData.offsetX), 1);
+	commandList->SetGraphicsRoot32BitConstant(0, *reinterpret_cast<const UINT*>(&frameData.offsetY), 2);
+
+	commandList->DrawInstanced(verticesCount, 1, 0, 0);
 
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Transition.pResource = renderTargets[backBufferIdx].Get();
@@ -268,10 +296,10 @@ void Renderer::renderFrameWithSwapChain()
 
 	commandList->Close();
 
-	ID3D12CommandList* ppCommandLists[] = {commandList.Get()};
+	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
 	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
 
-	swapChain->Present(0,0);
+	swapChain->Present(0, 0);
 
 	waitForGPU();
 	frameEnd();
