@@ -9,9 +9,12 @@ DirectX 12 renderer developed during the Chaos DirectX 12 Ray Tracing Course 202
 - Qt main window with a viewport widget
 - Renders directly into the viewport through a DXGI swap chain with 2 buffers (FLIP_DISCARD)
 - Tracks the current back buffer and presents each frame after the command list executes
-- Draws a triangle with the GPU rendering pipeline: vertex buffer in an upload heap, root signature, graphics pipeline state, viewport and scissor rectangle
+- Draws a triangle with the GPU rendering pipeline: root signature, graphics pipeline state, viewport and scissor rectangle
+- Vertex buffer in a default heap (GPU memory), filled once from an upload buffer with CopyBufferRegion
 - HLSL vertex and pixel shaders compiled at build time by dxc into C++ headers
-- Rotates the triangle around the center by updating the vertex buffer every frame
+- Passes the frame index and the camera offset to the shaders as root constants
+- The vertex shader rotates the triangle by the frame index; the pixel shader switches its color between red and purple every 50 frames
+- Camera panning: dragging with the left mouse button moves the triangle
 - Rendering loop driven by a QTimer, running whenever the Qt event loop is idle
 - FPS counter in the status bar, updated every second by a separate QTimer
 - Waits for the GPU to finish before the window closes
@@ -56,7 +59,7 @@ When adding a new class with `Q_OBJECT`, add its header name to `moc_files` in `
 
 From Visual Studio: Debug > Start Without Debugging (Ctrl+F5). Use Release for a representative FPS. In Debug, start with F5 to see D3D12 debug layer messages in the Output window.
 
-The window shows the rendered frames live, with the FPS at the bottom right. Close the window to quit.
+The window shows the rendered frames live, with the FPS at the bottom right. Drag with the left mouse button to pan the camera. Close the window to quit.
 
 The program takes no command line arguments.
 
@@ -88,3 +91,4 @@ Each lecture is developed in its own branch, based on the previous one. `main` a
 | `lecture-04` | v0.4 | Qt main window, viewport, QTimer rendering loop, FPS counter |
 | `lecture-05` | v0.5 | Swap chain with 2 buffers presenting into the viewport, RTV descriptor heap, back buffer tracking |
 | `lecture-07` | v0.7 | Triangle with the GPU pipeline: vertex buffer, HLSL shaders, root signature, pipeline state, viewport; moving, checker pattern and rotating triangle |
+| `lecture-09` | v0.9 | Root constants: frame index for rotation and color in the shaders; camera panning with the mouse; vertex buffer in a default heap |
