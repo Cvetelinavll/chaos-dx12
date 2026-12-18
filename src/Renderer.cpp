@@ -21,8 +21,26 @@ void Renderer::prepareForRendering(HWND hwnd)
 	createViewport();
 }
 
+void Renderer::prepareForRayTracing()
+{
+}
+
+static std::wstring getExeDirectory()
+{
+	wchar_t path[MAX_PATH];
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	std::wstring dir(path);
+	return dir.substr(0, dir.find_last_of(L"\\/") + 1);
+}
+
 void Renderer::createDevice()
 {
+	const std::wstring warpPath = getExeDirectory() + L"WARP\\d3d10warp.dll";
+	if (LoadLibraryW(warpPath.c_str()) == nullptr)
+	{
+		OutputDebugStringW((L"Could not load " + warpPath + L"\n").c_str());
+	}
+
 	HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
 	assert(SUCCEEDED(hr));
 
@@ -37,14 +55,41 @@ void Renderer::createDevice()
 		}
 
 		hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
-		if(SUCCEEDED(hr))
+		if (FAILED(hr))
 		{
-			std::wcout << L"Device created on: " << desc.Description << L"\n";
-			break;
+			OutputDebugStringW((L"Device creation failed on: " + std::wstring(desc.Description) + L"\n").c_str());
+			continue;
 		}
-		std::wcout << L"Device creation failed on: " << desc.Description<< L", HRESULT 0x" << std::hex << hr << std::dec << L"\n";
+		const D3D12_RAYTRACING_TIER tier = getRayTracingTier();
+		if (tier>=D3D12_RAYTRACING_TIER_1_0)
+		{
+			adapterName = desc.Description;
+			OutputDebugStringW((L"Using adapter: " + adapterName + L" , raytracing tier " + std::to_wstring(tier) + L"\n").c_str());
+			return;
+		}
+		OutputDebugStringW((L"Skipping adapter without raytracing: " + std::wstring(desc.Description) + L"\n").c_str());
+		device.Reset();
 	}
-	assert(device != nullptr);
+
+	hr = factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter));
+	assert(SUCCEEDED(hr));
+
+	hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+	if (FAILED(hr))
+	{
+		wchar_t hrText[64];
+		swprintf_s(hrText, L"WARP device creation failed, HRESULT 0x%08X\n", static_cast<unsigned int>(hr));
+		OutputDebugStringW(hrText);
+	}
+	assert(SUCCEEDED(hr));
+
+	const D3D12_RAYTRACING_TIER tier = getRayTracingTier();
+	assert(tier >= D3D12_RAYTRACING_TIER_1_0);
+
+	DXGI_ADAPTER_DESC1 desc;
+	adapter->GetDesc1(&desc);
+	adapterName = std::wstring(desc.Description) + L" (WARP)";
+	OutputDebugStringW((L"Using adapter: " + adapterName + L", raytracing tier " + std::to_wstring(tier) + L"\n").c_str());
 }
 
 void Renderer::createCommandsManagers()
@@ -341,6 +386,17 @@ void Renderer::enableDebugLayer()
 #endif
 }
 
+D3D12_RAYTRACING_TIER Renderer::getRayTracingTier() const
+{
+	D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+	const HRESULT hr = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5,sizeof(options5));
+	if (FAILED(hr))
+	{
+		return D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
+	}
+	return options5.RaytracingTier;
+}
+
 void Renderer::stopRendering()
 {
 	waitForGPU();
@@ -360,3 +416,9 @@ UINT64 Renderer::getFrameIdx() const
 { 
 	return frameIndex; 
 }
+
+const std::wstring& Renderer::getAdapterName() const
+{
+	return adapterName;
+}
+

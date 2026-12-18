@@ -11,6 +11,7 @@ bool MyApp::init()
 	mainWnd->show();
 
 	renderer.prepareForRendering(mainWnd->getViewportHandle());
+	mainWnd->setWindowTitle(QString("DX12Renderer - %1").arg(QString::fromStdWString(renderer.getAdapterName())));
 
 	idleTimer = new QTimer(mainWnd);
 	connect(idleTimer, &QTimer::timeout, this, &MyApp::onIdleTick);

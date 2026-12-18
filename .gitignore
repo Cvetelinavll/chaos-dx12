@@ -84,3 +84,4 @@ obj/
 src/qtgen/
 scripts/generated_prebuild.bat
 third_party/Qt6/
+packages/

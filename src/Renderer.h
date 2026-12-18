@@ -18,12 +18,15 @@ class Renderer
 {
 public:
     void prepareForRendering(HWND hwnd);
+    void prepareForRayTracing();
     void renderFrameWithSwapChain(const FrameData& frameData);
     void stopRendering();
 
     UINT getWidth() const;
     UINT getHeight() const;
     UINT64 getFrameIdx() const;
+
+    const std::wstring& getAdapterName() const;
 private:
     void createDevice();
     void createCommandsManagers();
@@ -33,6 +36,10 @@ private:
     void createFence();
     void createVertexBuffer();
     void createRootSignature();
+    void createGlobalRootSignature();
+    void createRayTracingPipelineState();
+    void createRayTracingShaderTexture();
+    void createShaderBindingTable();
     void createPipelineState();
     void createViewport();
 
@@ -41,6 +48,8 @@ private:
     void frameEnd();
 
     void enableDebugLayer();
+
+    D3D12_RAYTRACING_TIER getRayTracingTier() const;
 private:
     template <typename T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -50,13 +59,15 @@ private:
     static const UINT swapChainBuffersCount = 2;
     static const UINT verticesCount = 3;
 
+    std::wstring adapterName;
+
     ComPtr<IDXGIFactory4> factory = nullptr;
     ComPtr<IDXGIAdapter1> adapter = nullptr;
-    ComPtr<ID3D12Device> device = nullptr;
+    ComPtr<ID3D12Device5> device = nullptr;
 
     ComPtr<ID3D12CommandQueue> commandQueue = nullptr;
     ComPtr<ID3D12CommandAllocator> commandAllocator = nullptr;
-    ComPtr<ID3D12GraphicsCommandList> commandList = nullptr;
+    ComPtr<ID3D12GraphicsCommandList4> commandList = nullptr;
 
     ComPtr<IDXGISwapChain3> swapChain;
     UINT backBufferIdx = 0;
