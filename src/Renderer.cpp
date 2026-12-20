@@ -633,7 +633,10 @@ void Renderer::frameBegin()
 
 	hr = commandList->Reset(commandAllocator.Get(), nullptr);
 	assert(SUCCEEDED(hr));
+}
 
+void Renderer::renderRasterizedFrame(const FrameData& frameData)
+{
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Transition.pResource = renderTargets[backBufferIdx].Get();
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
@@ -642,11 +645,6 @@ void Renderer::frameBegin()
 
 	commandList->OMSetRenderTargets(1, &rtvHandles[backBufferIdx], FALSE, nullptr);
 	commandList->ClearRenderTargetView(rtvHandles[backBufferIdx], greenColor, 0, nullptr);
-}
-
-void Renderer::renderFrameWithSwapChain(const FrameData& frameData)
-{
-	frameBegin();
 
 	commandList->SetPipelineState(pipelineState.Get());
 	commandList->SetGraphicsRootSignature(rootSignature.Get());
@@ -663,21 +661,73 @@ void Renderer::renderFrameWithSwapChain(const FrameData& frameData)
 
 	commandList->DrawInstanced(verticesCount, 1, 0, 0);
 
-	D3D12_RESOURCE_BARRIER barrier{};
-	barrier.Transition.pResource = renderTargets[backBufferIdx].Get();
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
 	commandList->ResourceBarrier(1, &barrier);
+}
 
-	commandList->Close();
+void Renderer::renderRayTracedFrame()
+{
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Transition.pResource = renderTargets[backBufferIdx].Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+	commandList->ResourceBarrier(1, &barrier);
 
-	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
-	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
+	barrier = {};
+	barrier.Transition.pResource = raytracingOutput.Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	commandList->ResourceBarrier(1, &barrier);
 
-	swapChain->Present(0, 0);
+	ID3D12DescriptorHeap* heaps[] = { uavHeap.Get() };
+	commandList->SetDescriptorHeaps(_countof(heaps), heaps);
 
-	waitForGPU();
+	commandList->SetComputeRootSignature(globalRootSignature.Get());
+	commandList->SetComputeRootDescriptorTable(0, uavHeap->GetGPUDescriptorHandleForHeapStart());
+
+	commandList->SetPipelineState1(rtStateObject.Get());
+	commandList->DispatchRays(&raysDesc);
+
+	barrier = {};
+	barrier.Transition.pResource = raytracingOutput.Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	commandList->ResourceBarrier(1, &barrier);
+
+	commandList->CopyResource(renderTargets[backBufferIdx].Get(), raytracingOutput.Get());
+
+	barrier = {};
+	barrier.Transition.pResource = renderTargets[backBufferIdx].Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+	commandList->ResourceBarrier(1, &barrier);
+}
+
+void Renderer::renderFrameWithSwapChain(const FrameData& frameData)
+{
+	frameBegin();
+
+	if (useRayTracing)
+	{
+		renderRayTracedFrame();
+	}
+	else
+	{
+		renderRasterizedFrame(frameData);
+	}
+	
 	frameEnd();
+}
+
+void Renderer::toggleRenderMode()
+{
+	useRayTracing = !useRayTracing;
+}
+
+bool Renderer::isRayTracing() const
+{
+	return useRayTracing;
 }
 
 void Renderer::waitForGPU()
@@ -697,6 +747,17 @@ void Renderer::waitForGPU()
 
 void Renderer::frameEnd()
 {
+	HRESULT hr = commandList->Close();
+	assert(SUCCEEDED(hr));
+
+	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
+	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
+
+	hr = swapChain->Present(0, 0);
+	assert(SUCCEEDED(hr));
+
+	waitForGPU();
+
 	++frameIndex;
 	backBufferIdx = swapChain->GetCurrentBackBufferIndex();
 }

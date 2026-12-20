@@ -14,6 +14,7 @@ public slots:
 	void onIdleTick();
 	void onCameraPan(int deltaX, int deltaY);
 	void onQuit();
+	void onToggleRenderMode();
 private:
 	bool initWindow();
 	void renderFrame();

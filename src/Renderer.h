@@ -1,11 +1,11 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <wrl.h>
+#include <d3d12.h>
 #include <d3dx12.h>
 #include <dxgi1_4.h>
-#include <d3d12.h>
 #include <dxcapi.h>
-#include <vector>
 
 
 using Microsoft::WRL::ComPtr;
@@ -21,6 +21,8 @@ class Renderer
 public:
     void prepareForRendering(HWND hwnd);
     void renderFrameWithSwapChain(const FrameData& frameData);
+    void toggleRenderMode();
+    bool isRayTracing() const;
     void stopRendering();
 
     UINT getWidth() const;
@@ -29,6 +31,20 @@ public:
 
     const std::wstring& getAdapterName() const;
 private:
+    void enableDebugLayer();
+    void createDevice();
+    D3D12_RAYTRACING_TIER getRayTracingTier() const;
+    void createCommandsManagers();
+    void createSwapChain(HWND windowHandle);
+    void createDescriptorHeapForSwapChain();
+    void createRenderTargetViewFromSwapChain();
+    void createFence();
+
+    void createVertexBuffer();
+    void createRootSignature();
+    void createPipelineState();
+    void createViewport();
+
     void prepareForRayTracing();
     void createGlobalRootSignature();
     void createRayTracingPipelineState();
@@ -45,24 +61,12 @@ private:
     void copySBTDataToUploadHeap(const void* rayGenID);
     void copySBTDataToDefaultHeap();
     void prepareDispatchRaysDesc(const UINT sbtSize);
-    void createDevice();
-    void createCommandsManagers();
-    void createSwapChain(HWND windowHandle);
-    void createDescriptorHeapForSwapChain();
-    void createRenderTargetViewFromSwapChain();
-    void createFence();
-    void enableDebugLayer();
-    void waitForGPU();
 
     void frameBegin();
+    void renderRasterizedFrame(const FrameData& frameData);
+    void renderRayTracedFrame();
     void frameEnd();
-
-    void createVertexBuffer();
-    void createRootSignature();
-    void createPipelineState();
-    void createViewport();
-
-    D3D12_RAYTRACING_TIER getRayTracingTier() const;
+    void waitForGPU();
 private:
     template <typename T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -133,4 +137,6 @@ private:
     ComPtr<ID3D12Resource> sbtUploadBuff;
     ComPtr<ID3D12Resource> sbtDefaultBuff;
     D3D12_DISPATCH_RAYS_DESC raysDesc = {};
+
+    bool useRayTracing = true;
 };

@@ -4,6 +4,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPushButton>
 
 MainWindow::MainWindow(MyApp* app,  int viewportWidth, int viewportHeight, QWidget* parent)
     : QMainWindow(parent), app(app)
@@ -22,6 +23,9 @@ MainWindow::MainWindow(MyApp* app,  int viewportWidth, int viewportHeight, QWidg
     statusBar = new QWidget(centralWidget);
     QHBoxLayout* statusLayout = new QHBoxLayout(statusBar);
     statusLayout->setContentsMargins(4, 2, 4, 2);
+    renderModeButton = new QPushButton(statusBar);
+    statusLayout->addWidget(renderModeButton);
+    connect(renderModeButton, &QPushButton::clicked, app, &MyApp::onToggleRenderMode);
     statusLayout->addStretch();
     statusLayout->addWidget(new QLabel("FPS:", statusBar));
     statusFPS = new QLabel("0", statusBar);
@@ -49,3 +53,7 @@ void MainWindow::closeEvent(QCloseEvent * event)
     QMainWindow::closeEvent(event);
 }
 
+void MainWindow::setRenderModeText(const bool rayTracing)
+{
+    renderModeButton->setText(rayTracing ? "Ray tracing (click for rasterization)" : "Rasterization (click for ray tracing)");
+}

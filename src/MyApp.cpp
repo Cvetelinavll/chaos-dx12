@@ -13,6 +13,8 @@ bool MyApp::init()
 	renderer.prepareForRendering(mainWnd->getViewportHandle());
 	mainWnd->setWindowTitle(QString("DX12Renderer - %1").arg(QString::fromStdWString(renderer.getAdapterName())));
 
+	mainWnd->setRenderModeText(renderer.isRayTracing());
+
 	idleTimer = new QTimer(mainWnd);
 	connect(idleTimer, &QTimer::timeout, this, &MyApp::onIdleTick);
 	idleTimer->start(0);
@@ -35,6 +37,12 @@ void MyApp::onQuit()
 	idleTimer->stop();
 	fpsTimer->stop();
 	renderer.stopRendering();
+}
+
+void MyApp::onToggleRenderMode()
+{
+	renderer.toggleRenderMode();
+	mainWnd->setRenderModeText(renderer.isRayTracing());
 }
 
 void MyApp::onIdleTick()
