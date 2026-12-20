@@ -6,6 +6,14 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3d12.lib")
 
+static std::wstring getExeDirectory()
+{
+	wchar_t path[MAX_PATH];
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	std::wstring dir(path);
+	return dir.substr(0, dir.find_last_of(L"\\/") + 1);
+}
+
 void Renderer::prepareForRendering(HWND hwnd)
 {
 	enableDebugLayer();
@@ -19,19 +27,341 @@ void Renderer::prepareForRendering(HWND hwnd)
 	createRootSignature();
 	createPipelineState();
 	createViewport();
+	prepareForRayTracing();
 }
 
 void Renderer::prepareForRayTracing()
 {
+	createGlobalRootSignature();
+	createRayTracingPipelineState();
+	createRayTracingShaderTexture();
+	createShaderBindingTable();
 }
 
-static std::wstring getExeDirectory()
+void Renderer::createGlobalRootSignature()
 {
-	wchar_t path[MAX_PATH];
-	GetModuleFileNameW(nullptr, path, MAX_PATH);
-	std::wstring dir(path);
-	return dir.substr(0, dir.find_last_of(L"\\/") + 1);
+	D3D12_DESCRIPTOR_RANGE uavRange = {};
+	uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+	uavRange.NumDescriptors = 1;
+	uavRange.BaseShaderRegister = 0;
+	uavRange.RegisterSpace = 0;
+
+	D3D12_ROOT_PARAMETER rootParam = {};
+	rootParam.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	rootParam.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+	rootParam.DescriptorTable.NumDescriptorRanges = 1;
+	rootParam.DescriptorTable.pDescriptorRanges = &uavRange;
+
+	D3D12_ROOT_SIGNATURE_DESC rootSigDesc = {};
+	rootSigDesc.NumParameters = 1;
+	rootSigDesc.pParameters = &rootParam;
+	rootSigDesc.NumStaticSamplers = 0;
+	rootSigDesc.pStaticSamplers = nullptr;
+	rootSigDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+	ComPtr<ID3DBlob> sigBlob;
+	ComPtr<ID3DBlob> errorBlob;
+	HRESULT hr = D3D12SerializeRootSignature(&rootSigDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errorBlob);
+	assert(SUCCEEDED(hr));
+
+	hr = device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&globalRootSignature));
+	assert(SUCCEEDED(hr));
 }
+
+void Renderer::createRayTracingPipelineState()
+{
+	D3D12_STATE_SUBOBJECT rayGenLibSubobject = createRayGenLibSubObject();
+	D3D12_STATE_SUBOBJECT missLibSubobject = createMissLibSubObject();
+	D3D12_STATE_SUBOBJECT shaderConfigSubobject = createShaderConfigSubObject();
+	D3D12_STATE_SUBOBJECT pipelineConfigSubobject = createPipelineConfigSubObject();
+	D3D12_STATE_SUBOBJECT rootSigSubobject = createGlobalRootSignatureSubObject();
+
+	std::vector<D3D12_STATE_SUBOBJECT> subobjects = {
+		rayGenLibSubobject,
+		missLibSubobject,
+		shaderConfigSubobject,
+		pipelineConfigSubobject,
+		rootSigSubobject
+	};
+
+	D3D12_STATE_OBJECT_DESC rtpsoDesc = {};
+	rtpsoDesc.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE;
+	rtpsoDesc.NumSubobjects = static_cast<UINT>(subobjects.size());
+	rtpsoDesc.pSubobjects = subobjects.data();
+
+	const HRESULT hr = device->CreateStateObject(&rtpsoDesc, IID_PPV_ARGS(&rtStateObject));
+	assert(SUCCEEDED(hr));
+}
+
+ComPtr<IDxcBlob> Renderer::compileShader(const std::wstring& fileName, const std::wstring& entryPoint, const std::wstring& target)
+{
+	if (dxcCreateInstance == nullptr)
+	{
+		HMODULE dxcModule = LoadLibraryW((getExeDirectory() + L"dxcompiler.dll").c_str());
+		assert(dxcModule != nullptr);
+		dxcCreateInstance = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxcModule, "DxcCreateInstance"));
+		assert(dxcCreateInstance != nullptr);
+	}
+
+	ComPtr<IDxcLibrary> library;
+	ComPtr<IDxcCompiler> compiler;
+	ComPtr<IDxcBlobEncoding> sourceBlob;
+
+	HRESULT hr = dxcCreateInstance(CLSID_DxcLibrary, IID_PPV_ARGS(&library));
+	assert(SUCCEEDED(hr));
+	hr = dxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler));
+	assert(SUCCEEDED(hr));
+
+	const std::wstring filePath = getExeDirectory() + fileName;
+	hr = library->CreateBlobFromFile(filePath.c_str(), nullptr, &sourceBlob);
+	assert(SUCCEEDED(hr));
+
+	LPCWSTR args[] = { L"-Zi", L"-Qembed_debug", L"-Od", L"-Zpr" };
+
+	ComPtr<IDxcOperationResult> result;
+	hr = compiler->Compile(sourceBlob.Get(),
+		fileName.c_str(),
+		entryPoint.c_str(),
+		target.c_str(),
+		args, _countof(args),
+		nullptr, 0, nullptr,
+		&result);
+	assert(SUCCEEDED(hr));
+
+	HRESULT status;
+	hr = result->GetStatus(&status);
+	assert(SUCCEEDED(hr));
+	if (FAILED(status))
+	{
+		ComPtr<IDxcBlobEncoding> errors;
+		result->GetErrorBuffer(&errors);
+		if (errors)
+		{
+			OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+		}
+	}
+	assert(SUCCEEDED(status));
+
+	ComPtr<IDxcBlob> shaderBlob;
+	hr = result->GetResult(&shaderBlob);
+	assert(SUCCEEDED(hr));
+	return shaderBlob;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createRayGenLibSubObject()
+{
+	rayGenBlob = compileShader(L"shaders\\ray_tracing_shaders.hlsl", L"rayGen", L"lib_6_5");
+
+	rayGenExportDesc = D3D12_EXPORT_DESC{};
+	rayGenExportDesc.Name = L"rayGen";
+	rayGenExportDesc.Flags = D3D12_EXPORT_FLAG_NONE;
+
+	rayGenLib.DXILLibrary.pShaderBytecode = rayGenBlob->GetBufferPointer();
+	rayGenLib.DXILLibrary.BytecodeLength = rayGenBlob->GetBufferSize();
+	rayGenLib.NumExports = 1;
+	rayGenLib.pExports = &rayGenExportDesc;
+
+	D3D12_STATE_SUBOBJECT rayGenLibSubobject = {};
+	rayGenLibSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+	rayGenLibSubobject.pDesc = &rayGenLib;
+
+	return rayGenLibSubobject;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createMissLibSubObject()
+{
+	missBlob = compileShader(L"shaders\\ray_tracing_shaders.hlsl", L"miss", L"lib_6_5");
+
+	missExportDesc = D3D12_EXPORT_DESC{};
+	missExportDesc.Name = L"miss";
+	missExportDesc.Flags = D3D12_EXPORT_FLAG_NONE;
+
+	missLib.DXILLibrary.pShaderBytecode = missBlob->GetBufferPointer();
+	missLib.DXILLibrary.BytecodeLength = missBlob->GetBufferSize();
+	missLib.NumExports = 1;
+	missLib.pExports = &missExportDesc;
+
+	D3D12_STATE_SUBOBJECT missLibSubobject = {};
+	missLibSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+	missLibSubobject.pDesc = &missLib;
+
+	return missLibSubobject;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createShaderConfigSubObject()
+{
+	shaderConfig = D3D12_RAYTRACING_SHADER_CONFIG{};
+	shaderConfig.MaxPayloadSizeInBytes = 4 * 4;
+	shaderConfig.MaxAttributeSizeInBytes = 2 * 4;
+
+	D3D12_STATE_SUBOBJECT shaderConfigSubobject = {};
+	shaderConfigSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG;
+	shaderConfigSubobject.pDesc = &shaderConfig;
+
+	return shaderConfigSubobject;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createPipelineConfigSubObject()
+{
+	pipelineConfig = D3D12_RAYTRACING_PIPELINE_CONFIG{};
+	pipelineConfig.MaxTraceRecursionDepth = 1;
+
+	D3D12_STATE_SUBOBJECT pipelineConfigSubobject = {};
+	pipelineConfigSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG;
+	pipelineConfigSubobject.pDesc = &pipelineConfig;
+
+	return pipelineConfigSubobject;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createGlobalRootSignatureSubObject()
+{
+	globalRootSigDesc = D3D12_GLOBAL_ROOT_SIGNATURE{globalRootSignature.Get()};
+
+	D3D12_STATE_SUBOBJECT rootSigSubobject = {};
+	rootSigSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE;
+	rootSigSubobject.pDesc = &globalRootSigDesc;
+
+	return rootSigSubobject;
+}
+
+void Renderer::createRayTracingShaderTexture()
+{
+	D3D12_RESOURCE_DESC texDesc = {};
+	texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	texDesc.Width = width;
+	texDesc.Height = height;
+	texDesc.DepthOrArraySize = 1;
+	texDesc.MipLevels = 1;
+	texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	texDesc.SampleDesc.Count = 1;
+	texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	texDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+	D3D12_HEAP_PROPERTIES heapProps = {};
+	heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+	HRESULT hr = device->CreateCommittedResource(&heapProps,
+		D3D12_HEAP_FLAG_NONE,
+		&texDesc,
+		D3D12_RESOURCE_STATE_COPY_SOURCE,
+		nullptr,
+		IID_PPV_ARGS(&raytracingOutput));
+	assert(SUCCEEDED(hr));
+
+	D3D12_DESCRIPTOR_HEAP_DESC heapDesc = {};
+	heapDesc.NumDescriptors = 1;
+	heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+	heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+
+	hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&uavHeap));
+	assert(SUCCEEDED(hr));
+
+	D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+	uavDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+
+	device->CreateUnorderedAccessView(raytracingOutput.Get(), nullptr, &uavDesc, uavHeap->GetCPUDescriptorHandleForHeapStart());
+}
+
+static UINT alignedSize(const UINT size, const UINT alignment)
+{
+	return (size + alignment - 1) & ~(alignment - 1);
+}
+
+void Renderer::createShaderBindingTable()
+{
+	ComPtr<ID3D12StateObjectProperties> rtStateObjectProps;
+	const HRESULT hr = rtStateObject.As(&rtStateObjectProps);
+	assert(SUCCEEDED(hr));
+
+	void* rayGenID = rtStateObjectProps->GetShaderIdentifier(L"rayGen");
+	assert(rayGenID != nullptr);
+
+	const UINT shaderIDSize = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
+	const UINT recordSize = alignedSize(shaderIDSize, D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT);
+	const UINT sbtSize = alignedSize(recordSize, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT);
+
+	createSBTUploadHeap(sbtSize);
+	createSBTDefaultHeap(sbtSize);
+	copySBTDataToUploadHeap(rayGenID);
+	copySBTDataToDefaultHeap();
+	prepareDispatchRaysDesc(sbtSize);
+}
+
+void Renderer::createSBTUploadHeap(const UINT sbtSize)
+{
+	D3D12_HEAP_PROPERTIES heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
+	D3D12_RESOURCE_DESC sbtDesc = CD3DX12_RESOURCE_DESC::Buffer(sbtSize);
+
+	const HRESULT hr = device->CreateCommittedResource(&heapProps,
+		D3D12_HEAP_FLAG_NONE,
+		&sbtDesc,
+		D3D12_RESOURCE_STATE_GENERIC_READ,
+		nullptr,
+		IID_PPV_ARGS(&sbtUploadBuff));
+	assert(SUCCEEDED(hr));
+}
+
+void Renderer::createSBTDefaultHeap(const UINT sbtSize)
+{
+	D3D12_HEAP_PROPERTIES heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
+	D3D12_RESOURCE_DESC sbtDesc = CD3DX12_RESOURCE_DESC::Buffer(sbtSize);
+
+	const HRESULT hr = device->CreateCommittedResource(&heapProps,
+		D3D12_HEAP_FLAG_NONE,
+		&sbtDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST,
+		nullptr,
+		IID_PPV_ARGS(&sbtDefaultBuff));
+	assert(SUCCEEDED(hr));
+}
+
+void Renderer::copySBTDataToUploadHeap(const void* rayGenID)
+{
+	void* pData = nullptr;
+	const HRESULT hr = sbtUploadBuff->Map(0, nullptr, &pData);
+	assert(SUCCEEDED(hr));
+	memcpy(pData, rayGenID, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+	sbtUploadBuff->Unmap(0, nullptr);
+}
+
+void Renderer::copySBTDataToDefaultHeap()
+{
+	HRESULT hr = commandAllocator->Reset();
+	assert(SUCCEEDED(hr));
+	hr = commandList->Reset(commandAllocator.Get(), nullptr);
+	assert(SUCCEEDED(hr));
+
+	commandList->CopyResource(sbtDefaultBuff.Get(), sbtUploadBuff.Get());
+
+	D3D12_RESOURCE_BARRIER barrier = {};
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	barrier.Transition.pResource = sbtDefaultBuff.Get();
+	commandList->ResourceBarrier(1, &barrier);
+
+	hr = commandList->Close();
+	assert(SUCCEEDED(hr));
+
+	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
+	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
+
+	waitForGPU();
+}
+
+void Renderer::prepareDispatchRaysDesc(const UINT sbtSize)
+{
+	raysDesc.RayGenerationShaderRecord.StartAddress = sbtDefaultBuff->GetGPUVirtualAddress();
+	raysDesc.RayGenerationShaderRecord.SizeInBytes = sbtSize;
+	raysDesc.Width = width;
+	raysDesc.Height = height;
+	raysDesc.Depth = 1;
+	raysDesc.MissShaderTable = {};
+	raysDesc.HitGroupTable = {};
+	raysDesc.CallableShaderTable = {};
+}
+
+
 
 void Renderer::createDevice()
 {
@@ -357,8 +687,8 @@ void Renderer::waitForGPU()
 
 	if (fence->GetCompletedValue() < fenceValue)
 	{
-		HRESULT hr = fence->SetEventOnCompletion(fenceValue, fenceEvent.Get());
-		assert(SUCCEEDED(hr));
+		HRESULT waitHr = fence->SetEventOnCompletion(fenceValue, fenceEvent.Get());
+		assert(SUCCEEDED(waitHr));
 
 		WaitForSingleObject(fenceEvent.Get(), INFINITE);
 	}

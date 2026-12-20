@@ -4,6 +4,8 @@
 #include <d3dx12.h>
 #include <dxgi1_4.h>
 #include <d3d12.h>
+#include <dxcapi.h>
+#include <vector>
 
 
 using Microsoft::WRL::ComPtr;
@@ -18,7 +20,6 @@ class Renderer
 {
 public:
     void prepareForRendering(HWND hwnd);
-    void prepareForRayTracing();
     void renderFrameWithSwapChain(const FrameData& frameData);
     void stopRendering();
 
@@ -28,26 +29,38 @@ public:
 
     const std::wstring& getAdapterName() const;
 private:
+    void prepareForRayTracing();
+    void createGlobalRootSignature();
+    void createRayTracingPipelineState();
+    ComPtr<IDxcBlob> compileShader(const std::wstring& fileName, const std::wstring& entryPoint, const std::wstring& target);
+    D3D12_STATE_SUBOBJECT createRayGenLibSubObject();
+    D3D12_STATE_SUBOBJECT createMissLibSubObject();
+    D3D12_STATE_SUBOBJECT createShaderConfigSubObject();
+    D3D12_STATE_SUBOBJECT createPipelineConfigSubObject();
+    D3D12_STATE_SUBOBJECT createGlobalRootSignatureSubObject();
+    void createRayTracingShaderTexture();
+    void createShaderBindingTable();
+    void createSBTUploadHeap(const UINT sbtSize);
+    void createSBTDefaultHeap(const UINT sbtSize);
+    void copySBTDataToUploadHeap(const void* rayGenID);
+    void copySBTDataToDefaultHeap();
+    void prepareDispatchRaysDesc(const UINT sbtSize);
     void createDevice();
     void createCommandsManagers();
     void createSwapChain(HWND windowHandle);
     void createDescriptorHeapForSwapChain();
     void createRenderTargetViewFromSwapChain();
     void createFence();
-    void createVertexBuffer();
-    void createRootSignature();
-    void createGlobalRootSignature();
-    void createRayTracingPipelineState();
-    void createRayTracingShaderTexture();
-    void createShaderBindingTable();
-    void createPipelineState();
-    void createViewport();
+    void enableDebugLayer();
+    void waitForGPU();
 
     void frameBegin();
-    void waitForGPU();
     void frameEnd();
 
-    void enableDebugLayer();
+    void createVertexBuffer();
+    void createRootSignature();
+    void createPipelineState();
+    void createViewport();
 
     D3D12_RAYTRACING_TIER getRayTracingTier() const;
 private:
@@ -100,4 +113,24 @@ private:
 
     UINT64 frameIndex = 0;
     const float greenColor[4] = {0.f,0.5f,0.f,1.f};
+
+    ComPtr<ID3D12Resource> raytracingOutput;
+    ComPtr<ID3D12DescriptorHeap> uavHeap;
+    ComPtr<ID3D12RootSignature> globalRootSignature;
+
+    DxcCreateInstanceProc dxcCreateInstance = nullptr;
+    ComPtr<IDxcBlob> rayGenBlob;
+    ComPtr<IDxcBlob> missBlob;
+    D3D12_EXPORT_DESC rayGenExportDesc = {};
+    D3D12_DXIL_LIBRARY_DESC rayGenLib = {};
+    D3D12_EXPORT_DESC missExportDesc = {};
+    D3D12_DXIL_LIBRARY_DESC missLib = {};
+    D3D12_RAYTRACING_SHADER_CONFIG shaderConfig = {};
+    D3D12_RAYTRACING_PIPELINE_CONFIG pipelineConfig = {};
+    D3D12_GLOBAL_ROOT_SIGNATURE globalRootSigDesc = {};
+    ComPtr<ID3D12StateObject> rtStateObject;
+
+    ComPtr<ID3D12Resource> sbtUploadBuff;
+    ComPtr<ID3D12Resource> sbtDefaultBuff;
+    D3D12_DISPATCH_RAYS_DESC raysDesc = {};
 };
