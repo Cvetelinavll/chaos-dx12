@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include "SceneLoader.h"
 #include <iostream>
 #include <cassert>
 #include "CompiledShaders/ConstColor.hlsl.h"
@@ -32,25 +33,34 @@ void Renderer::prepareForRendering(HWND hwnd)
 
 void Renderer::prepareForRayTracing()
 {
+	createRayTracingShaderTexture();
+	createAccelerationStructures();
 	createGlobalRootSignature();
 	createRayTracingPipelineState();
-	createRayTracingShaderTexture();
 	createShaderBindingTable();
 }
 
 void Renderer::createGlobalRootSignature()
 {
-	D3D12_DESCRIPTOR_RANGE uavRange = {};
-	uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-	uavRange.NumDescriptors = 1;
-	uavRange.BaseShaderRegister = 0;
-	uavRange.RegisterSpace = 0;
+	D3D12_DESCRIPTOR_RANGE ranges[2] = {};
+
+	ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+	ranges[0].NumDescriptors = 1;
+	ranges[0].BaseShaderRegister = 0;
+	ranges[0].RegisterSpace = 0;
+	ranges[0].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+
+	ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+	ranges[1].NumDescriptors = 1;
+	ranges[1].BaseShaderRegister = 0;
+	ranges[1].RegisterSpace = 0;
+	ranges[1].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
 	D3D12_ROOT_PARAMETER rootParam = {};
 	rootParam.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	rootParam.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-	rootParam.DescriptorTable.NumDescriptorRanges = 1;
-	rootParam.DescriptorTable.pDescriptorRanges = &uavRange;
+	rootParam.DescriptorTable.NumDescriptorRanges = 2;
+	rootParam.DescriptorTable.pDescriptorRanges = ranges;
 
 	D3D12_ROOT_SIGNATURE_DESC rootSigDesc = {};
 	rootSigDesc.NumParameters = 1;
@@ -71,17 +81,21 @@ void Renderer::createGlobalRootSignature()
 void Renderer::createRayTracingPipelineState()
 {
 	D3D12_STATE_SUBOBJECT rayGenLibSubobject = createRayGenLibSubObject();
+	D3D12_STATE_SUBOBJECT closestHitLibSubobject = createClosestHitLibSubObject();
 	D3D12_STATE_SUBOBJECT missLibSubobject = createMissLibSubObject();
 	D3D12_STATE_SUBOBJECT shaderConfigSubobject = createShaderConfigSubObject();
 	D3D12_STATE_SUBOBJECT pipelineConfigSubobject = createPipelineConfigSubObject();
 	D3D12_STATE_SUBOBJECT rootSigSubobject = createGlobalRootSignatureSubObject();
+	D3D12_STATE_SUBOBJECT hitGroupSubobject = createHitGroupSubObject();
 
 	std::vector<D3D12_STATE_SUBOBJECT> subobjects = {
 		rayGenLibSubobject,
+		closestHitLibSubobject,
 		missLibSubobject,
 		shaderConfigSubobject,
 		pipelineConfigSubobject,
-		rootSigSubobject
+		rootSigSubobject,
+		hitGroupSubobject
 	};
 
 	D3D12_STATE_OBJECT_DESC rtpsoDesc = {};
@@ -249,7 +263,7 @@ void Renderer::createRayTracingShaderTexture()
 	assert(SUCCEEDED(hr));
 
 	D3D12_DESCRIPTOR_HEAP_DESC heapDesc = {};
-	heapDesc.NumDescriptors = 1;
+	heapDesc.NumDescriptors = 2;
 	heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 	heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 
@@ -260,7 +274,9 @@ void Renderer::createRayTracingShaderTexture()
 	uavDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 
-	device->CreateUnorderedAccessView(raytracingOutput.Get(), nullptr, &uavDesc, uavHeap->GetCPUDescriptorHandleForHeapStart());
+	D3D12_CPU_DESCRIPTOR_HANDLE uavHandle = uavHeap->GetCPUDescriptorHandleForHeapStart();
+	uavHandle.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	device->CreateUnorderedAccessView(raytracingOutput.Get(), nullptr, &uavDesc, uavHandle);
 }
 
 static UINT alignedSize(const UINT size, const UINT alignment)
@@ -275,17 +291,57 @@ void Renderer::createShaderBindingTable()
 	assert(SUCCEEDED(hr));
 
 	void* rayGenID = rtStateObjectProps->GetShaderIdentifier(L"rayGen");
-	assert(rayGenID != nullptr);
+	void* missID = rtStateObjectProps->GetShaderIdentifier(L"miss");
+	void* hitGroupID = rtStateObjectProps->GetShaderIdentifier(L"HitGroup");
+	assert(rayGenID != nullptr && missID != nullptr && hitGroupID != nullptr);
 
 	const UINT shaderIDSize = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
 	const UINT recordSize = alignedSize(shaderIDSize, D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT);
-	const UINT sbtSize = alignedSize(recordSize, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT);
+
+	const UINT rayGenOffset = 0;
+	const UINT missOffset = alignedSize(rayGenOffset + recordSize, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT);
+	const UINT hitGroupOffset = alignedSize(missOffset + recordSize, D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT);
+
+	const UINT sbtSize = hitGroupOffset + recordSize;
 
 	createSBTUploadHeap(sbtSize);
 	createSBTDefaultHeap(sbtSize);
-	copySBTDataToUploadHeap(rayGenID);
+	copySBTDataToUploadHeap(rayGenOffset, missOffset, hitGroupOffset, rayGenID, missID, hitGroupID);
 	copySBTDataToDefaultHeap();
-	prepareDispatchRaysDesc(sbtSize);
+	prepareDispatchRaysDesc(recordSize, rayGenOffset, missOffset, hitGroupOffset);
+}
+
+void Renderer::copySBTDataToUploadHeap(const UINT rayGenOffset, const UINT missOffset, const UINT hitGroupOffset,
+	const void* rayGenID, const void* missID, const void* hitGroupID)
+{
+	uint8_t* pData = nullptr;
+	const HRESULT hr = sbtUploadBuff->Map(0, nullptr, reinterpret_cast<void**>(&pData));
+	assert(SUCCEEDED(hr));
+
+	memcpy(pData + rayGenOffset, rayGenID, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+	memcpy(pData + missOffset, missID, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+	memcpy(pData + hitGroupOffset, hitGroupID, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+
+	sbtUploadBuff->Unmap(0, nullptr);
+}
+
+void Renderer::prepareDispatchRaysDesc(const UINT recordSize, const UINT rayGenOffset, const UINT missOffset, const UINT hitGroupOffset)
+{
+	raysDesc.RayGenerationShaderRecord.StartAddress = sbtDefaultBuff->GetGPUVirtualAddress() + rayGenOffset;
+	raysDesc.RayGenerationShaderRecord.SizeInBytes = recordSize;
+
+	raysDesc.MissShaderTable.StartAddress = sbtDefaultBuff->GetGPUVirtualAddress() + missOffset;
+	raysDesc.MissShaderTable.SizeInBytes = recordSize;
+	raysDesc.MissShaderTable.StrideInBytes = recordSize;
+
+	raysDesc.HitGroupTable.StartAddress = sbtDefaultBuff->GetGPUVirtualAddress() + hitGroupOffset;
+	raysDesc.HitGroupTable.SizeInBytes = recordSize;
+	raysDesc.HitGroupTable.StrideInBytes = recordSize;
+
+	raysDesc.Width = width;
+	raysDesc.Height = height;
+	raysDesc.Depth = 1;
+	raysDesc.CallableShaderTable = {};
 }
 
 void Renderer::createSBTUploadHeap(const UINT sbtSize)
@@ -316,15 +372,6 @@ void Renderer::createSBTDefaultHeap(const UINT sbtSize)
 	assert(SUCCEEDED(hr));
 }
 
-void Renderer::copySBTDataToUploadHeap(const void* rayGenID)
-{
-	void* pData = nullptr;
-	const HRESULT hr = sbtUploadBuff->Map(0, nullptr, &pData);
-	assert(SUCCEEDED(hr));
-	memcpy(pData, rayGenID, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
-	sbtUploadBuff->Unmap(0, nullptr);
-}
-
 void Renderer::copySBTDataToDefaultHeap()
 {
 	HRESULT hr = commandAllocator->Reset();
@@ -348,20 +395,6 @@ void Renderer::copySBTDataToDefaultHeap()
 
 	waitForGPU();
 }
-
-void Renderer::prepareDispatchRaysDesc(const UINT sbtSize)
-{
-	raysDesc.RayGenerationShaderRecord.StartAddress = sbtDefaultBuff->GetGPUVirtualAddress();
-	raysDesc.RayGenerationShaderRecord.SizeInBytes = sbtSize;
-	raysDesc.Width = width;
-	raysDesc.Height = height;
-	raysDesc.Depth = 1;
-	raysDesc.MissShaderTable = {};
-	raysDesc.HitGroupTable = {};
-	raysDesc.CallableShaderTable = {};
-}
-
-
 
 void Renderer::createDevice()
 {
@@ -813,3 +846,221 @@ const std::wstring& Renderer::getAdapterName() const
 	return adapterName;
 }
 
+ComPtr<ID3D12Resource> Renderer::createBuffer(const UINT64 size, const D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_FLAGS flags, const D3D12_RESOURCE_STATES initialState)
+{
+	D3D12_HEAP_PROPERTIES heapProps = CD3DX12_HEAP_PROPERTIES(heapType);
+	D3D12_RESOURCE_DESC bufferDesc = CD3DX12_RESOURCE_DESC::Buffer(size, flags);
+
+	ComPtr<ID3D12Resource> buffer;
+	const HRESULT hr = device->CreateCommittedResource(&heapProps,
+		D3D12_HEAP_FLAG_NONE,
+		&bufferDesc,
+		initialState,
+		nullptr,
+		IID_PPV_ARGS(&buffer));
+	assert(SUCCEEDED(hr));
+	return buffer;
+}
+
+std::vector<RTVertex> Renderer::createStarVertices() const
+{
+	const float pi = 3.14159265f;
+	const float outerRadius = 2.5f;
+	const float innerRadius = 1.0f;
+	const float depth = -3.f;
+
+	std::vector<RTVertex> vertices;
+	for (int i = 0; i < 10; ++i)
+	{
+		const float angle0 = pi / 2.f + i * pi / 5.f;
+		const float angle1 = pi / 2.f + (i + 1) * pi / 5.f;
+		const float radius0 = (i % 2 == 0) ? outerRadius : innerRadius;
+		const float radius1 = ((i + 1) % 2 == 0) ? outerRadius : innerRadius;
+
+		vertices.push_back({ 0.f, 0.f, depth });
+		vertices.push_back({ radius0 * cosf(angle0), radius0 * sinf(angle0), depth });
+		vertices.push_back({ radius1 * cosf(angle1), radius1 * sinf(angle1), depth });
+	}
+	return vertices;
+}
+
+void Renderer::createRTVertexBuffer()
+{
+	std::vector<RTVertex> sceneVertices = loadCrtsceneVertices(getExeDirectory() + L"scenes\\scene.crtscene");
+	if (sceneVertices.empty())
+	{
+		sceneVertices = createStarVertices();
+	}
+	rtVerticesCount = static_cast<UINT>(sceneVertices.size());
+
+	const UINT64 bufferSize = rtVerticesCount * sizeof(RTVertex);
+
+	rtUploadVertexBuffer = createBuffer(bufferSize, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+	rtVertexBuffer = createBuffer(bufferSize, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+
+	void* pData = nullptr;
+	const HRESULT hr = rtUploadVertexBuffer->Map(0, nullptr, &pData);
+	assert(SUCCEEDED(hr));
+	memcpy(pData, sceneVertices.data(), bufferSize);
+	rtUploadVertexBuffer->Unmap(0, nullptr);
+}
+
+void Renderer::buildBLAS()
+{
+	D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc = {};
+	geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+	geometryDesc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+	geometryDesc.Triangles.VertexBuffer.StartAddress = rtVertexBuffer->GetGPUVirtualAddress();
+	geometryDesc.Triangles.VertexBuffer.StrideInBytes = sizeof(RTVertex);
+	geometryDesc.Triangles.VertexCount = rtVerticesCount;
+	geometryDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+	inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+	inputs.NumDescs = 1;
+	inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+	inputs.pGeometryDescs = &geometryDesc;
+
+	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuildInfo = {};
+	device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuildInfo);
+
+	blasScratch = createBuffer(prebuildInfo.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	blas = createBuffer(prebuildInfo.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
+	buildDesc.Inputs = inputs;
+	buildDesc.ScratchAccelerationStructureData = blasScratch->GetGPUVirtualAddress();
+	buildDesc.DestAccelerationStructureData = blas->GetGPUVirtualAddress();
+
+	commandList->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+}
+
+void Renderer::buildTLAS()
+{
+	D3D12_RAYTRACING_INSTANCE_DESC instanceDesc = {};
+	instanceDesc.Transform[0][0] = 1.f;
+	instanceDesc.Transform[1][1] = 1.f;
+	instanceDesc.Transform[2][2] = 1.f;
+	instanceDesc.InstanceID = 0;
+	instanceDesc.InstanceMask = 0xFF;
+	instanceDesc.InstanceContributionToHitGroupIndex = 0;
+	instanceDesc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+	instanceDesc.AccelerationStructure = blas->GetGPUVirtualAddress();
+
+	instanceDescsBuffer = createBuffer(sizeof(instanceDesc), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+
+	void* pData = nullptr;
+	HRESULT hr = instanceDescsBuffer->Map(0, nullptr, &pData);
+	assert(SUCCEEDED(hr));
+	memcpy(pData, &instanceDesc, sizeof(instanceDesc));
+	instanceDescsBuffer->Unmap(0, nullptr);
+
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
+	inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+	inputs.NumDescs = 1;
+	inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+	inputs.InstanceDescs = instanceDescsBuffer->GetGPUVirtualAddress();
+
+	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuildInfo = {};
+	device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuildInfo);
+
+	tlasScratch = createBuffer(prebuildInfo.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	tlas = createBuffer(prebuildInfo.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+
+	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
+	buildDesc.Inputs = inputs;
+	buildDesc.ScratchAccelerationStructureData = tlasScratch->GetGPUVirtualAddress();
+	buildDesc.DestAccelerationStructureData = tlas->GetGPUVirtualAddress();
+
+	commandList->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+}
+
+void Renderer::createAccelerationStructures()
+{
+	createRTVertexBuffer();
+
+	HRESULT hr = commandAllocator->Reset();
+	assert(SUCCEEDED(hr));
+	hr = commandList->Reset(commandAllocator.Get(), nullptr);
+	assert(SUCCEEDED(hr));
+
+	commandList->CopyBufferRegion(rtVertexBuffer.Get(), 0, rtUploadVertexBuffer.Get(), 0, rtVerticesCount * sizeof(RTVertex));
+
+	D3D12_RESOURCE_BARRIER barrier = {};
+	barrier.Transition.pResource = rtVertexBuffer.Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	commandList->ResourceBarrier(1, &barrier);
+
+	buildBLAS();
+
+	D3D12_RESOURCE_BARRIER uavBarrier = {};
+	uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	uavBarrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+	uavBarrier.UAV.pResource = blas.Get();
+	commandList->ResourceBarrier(1, &uavBarrier);
+
+	buildTLAS();
+
+	hr = commandList->Close();
+	assert(SUCCEEDED(hr));
+
+	ID3D12CommandList* ppCommandLists[] = { commandList.Get() };
+	commandQueue->ExecuteCommandLists(_countof(ppCommandLists), ppCommandLists);
+
+	waitForGPU();
+
+	createTLASDescriptor();
+}
+
+void Renderer::createTLASDescriptor()
+{
+	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srvDesc.RaytracingAccelerationStructure.Location = tlas->GetGPUVirtualAddress();
+
+	device->CreateShaderResourceView(nullptr, &srvDesc, uavHeap->GetCPUDescriptorHandleForHeapStart());
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createClosestHitLibSubObject()
+{
+	closestHitBlob = compileShader(L"shaders\\ray_tracing_shaders.hlsl", L"closestHit", L"lib_6_5");
+
+	closestHitExportDesc = D3D12_EXPORT_DESC{};
+	closestHitExportDesc.Name = L"closestHit";
+	closestHitExportDesc.Flags = D3D12_EXPORT_FLAG_NONE;
+
+	closestHitLib = D3D12_DXIL_LIBRARY_DESC{};
+	closestHitLib.DXILLibrary.pShaderBytecode = closestHitBlob->GetBufferPointer();
+	closestHitLib.DXILLibrary.BytecodeLength = closestHitBlob->GetBufferSize();
+	closestHitLib.NumExports = 1;
+	closestHitLib.pExports = &closestHitExportDesc;
+
+	D3D12_STATE_SUBOBJECT closestHitLibSubobject = {};
+	closestHitLibSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+	closestHitLibSubobject.pDesc = &closestHitLib;
+
+	return closestHitLibSubobject;
+}
+
+D3D12_STATE_SUBOBJECT Renderer::createHitGroupSubObject()
+{
+	hitGroupDesc = D3D12_HIT_GROUP_DESC{};
+	hitGroupDesc.HitGroupExport = L"HitGroup";
+	hitGroupDesc.Type = D3D12_HIT_GROUP_TYPE_TRIANGLES;
+	hitGroupDesc.ClosestHitShaderImport = L"closestHit";
+
+	D3D12_STATE_SUBOBJECT hitGroupSubobject = {};
+	hitGroupSubobject.Type = D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP;
+	hitGroupSubobject.pDesc = &hitGroupDesc;
+
+	return hitGroupSubobject;
+}

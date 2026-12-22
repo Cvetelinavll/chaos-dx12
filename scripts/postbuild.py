@@ -27,3 +27,5 @@ for plugin_dir in ["platforms", "styles"]:
 copy_from_package("Microsoft.Direct3D.DXC", "dxcompiler.dll", out_dir)
 copy_from_package("Microsoft.Direct3D.DXC", "dxil.dll", out_dir)
 copy_if_newer(os.path.join("src", "shaders", "ray_tracing_shaders.hlsl"), os.path.join(out_dir, "shaders"))
+for scene in glob.glob(os.path.join("scenes", "*.crtscene")):
+    copy_if_newer(scene, os.path.join(out_dir, "scenes"))

@@ -61,7 +61,7 @@
       <ConformanceMode>true</ConformanceMode>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(IntDir);third_party\d3dx12;third_party\Qt6\include\QtCore;third_party\Qt6\include\QtGui;third_party\Qt6\include\QtWidgets;third_party\Qt6\include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);third_party\d3dx12;third_party\Qt6\include\QtCore;third_party\Qt6\include\QtGui;third_party\Qt6\include\QtWidgets;third_party\Qt6\include;third_party\rapidjson</AdditionalIncludeDirectories>
       <AdditionalOptions>/Zc:__cplusplus /permissive- %(AdditionalOptions)</AdditionalOptions>
       <TreatAngleIncludeAsExternal>true</TreatAngleIncludeAsExternal>
       <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
@@ -91,7 +91,7 @@ call scripts\generated_prebuild.bat</Command>
       <ConformanceMode>true</ConformanceMode>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(IntDir);third_party\d3dx12;third_party\Qt6\include\QtCore;third_party\Qt6\include\QtGui;third_party\Qt6\include\QtWidgets;third_party\Qt6\include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);third_party\d3dx12;third_party\Qt6\include\QtCore;third_party\Qt6\include\QtGui;third_party\Qt6\include\QtWidgets;third_party\Qt6\include;third_party\rapidjson</AdditionalIncludeDirectories>
       <AdditionalOptions>/Zc:__cplusplus /permissive- %(AdditionalOptions)</AdditionalOptions>
       <TreatAngleIncludeAsExternal>true</TreatAngleIncludeAsExternal>
       <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
@@ -121,19 +121,16 @@ call scripts\generated_prebuild.bat</Command>
     <ClCompile Include="src\qtgen\moc_MyApp.cpp" />
     <ClCompile Include="src\qtgen\moc_ViewportWidget.cpp" />
     <ClCompile Include="src\Renderer.cpp" />
+    <ClCompile Include="src\SceneLoader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\MainWindow.h" />
     <ClInclude Include="src\MyApp.h" />
     <ClInclude Include="src\Renderer.h" />
+    <ClInclude Include="src\SceneLoader.h" />
     <ClInclude Include="src\ViewportWidget.h" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="ray_tracing_shaders.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Pixel</ShaderType>
-      <FileType>Document</FileType>
-    </None>
     <FxCompile Include="src\shaders\ConstColor.hlsl">
       <DisableOptimizations Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</DisableOptimizations>
       <EnableDebuggingInformation Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</EnableDebuggingInformation>
@@ -172,6 +169,9 @@ call scripts\generated_prebuild.bat</Command>
       <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(IntDir)CompiledObjectFiles\%(Filename).cso</ObjectFileOutput>
       <AdditionalOptions Condition="'$(Configuration)|$(Platform)'=='Release|x64'">-enable-16bit-types %(AdditionalOptions)</AdditionalOptions>
     </FxCompile>
+    <None Include="src\shaders\ray_tracing_shaders.hlsl">
+      <FileType>Document</FileType>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

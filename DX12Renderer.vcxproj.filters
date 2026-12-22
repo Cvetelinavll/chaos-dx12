@@ -39,6 +39,9 @@
     <ClCompile Include="src\qtgen\moc_ViewportWidget.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\SceneLoader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Renderer.h">
@@ -53,6 +56,9 @@
     <ClInclude Include="src\ViewportWidget.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\SceneLoader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="src\shaders\ConstColor.hlsl">
@@ -64,7 +70,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
-    <None Include="ray_tracing_shaders.hlsl">
+    <None Include="src\shaders\ray_tracing_shaders.hlsl">
       <Filter>Shader</Filter>
     </None>
   </ItemGroup>
